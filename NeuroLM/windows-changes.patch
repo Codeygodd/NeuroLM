@@ -1,0 +1,216 @@
+diff --git a/LICENSE.txt b/LICENSE.txt
+index a9d746e..f8d2c94 100644
+--- a/LICENSE.txt
++++ b/LICENSE.txt
+@@ -1,6 +1,7 @@
+ MIT License
+ 
+ Copyright (c) 2026 justdieblondie
++Modifications Copyright (c) 2026 Bishwas Pandey
+ 
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+diff --git a/README.md b/README.md
+index 94895fe..121291b 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,10 @@
+-# NeuralT
++# NeuroLM
+ 
+-NeuralT is a neural-network editor with an ImGui-based graphical interface.
++NeuroLM by Bishwas Pandey is a Windows port of [NeuroLM](https://github.com/justdieblondie/neuralT) by justdieblondie, made with AI assistance. MIT license, see LICENSE.txt.
++
++Windows: run `NeuroLM.exe`. It was cross-compiled with MinGW-w64, Dear ImGui 1.91.9b, GLFW 3.4, GLEW 2.2.0 and nlohmann/json 3.12.0.
++
++NeuroLM is a neural-network editor with an ImGui-based graphical interface.
+ 
+ Supported Neuro type: MLP / GRU / MLP+GRU
+ 
+@@ -17,7 +21,7 @@ The project also requires an `imgui/` directory containing ImGui sources and the
+ 
+ ## Bundled image decoder
+ 
+-`third_party/stb_image.h` is bundled with NeuralT to provide portable PNG and JPG decoding for Video Screen image lessons. It is public-domain/MIT licensed and requires no additional linker flags on Linux or Windows.
++`third_party/stb_image.h` is bundled with NeuroLM to provide portable PNG and JPG decoding for Video Screen image lessons. It is public-domain/MIT licensed and requires no additional linker flags on Linux or Windows.
+ 
+ ## Build
+ 
+@@ -28,7 +32,7 @@ g++ -std=c++17 -O2 -Wall -Wextra main.cpp \
+   imgui/imgui.cpp imgui/imgui_draw.cpp imgui/imgui_tables.cpp imgui/imgui_widgets.cpp \
+   imgui/backends/imgui_impl_glfw.cpp imgui/backends/imgui_impl_opengl3.cpp \
+   -Iimgui -Iimgui/backends -DUSE_IMGUI -DIMGUI_IMPL_OPENGL_LOADER_GLEW \
+-  -lglfw -lGLEW -lGL -ldl -lpthread -lX11 -lXrandr -lXi -lm -o neuralT
++  -lglfw -lGLEW -lGL -ldl -lpthread -lX11 -lXrandr -lXi -lm -o neurolm
+ ```
+ 
+ ## Run
+@@ -36,7 +40,7 @@ g++ -std=c++17 -O2 -Wall -Wextra main.cpp \
+ After a successful build, start the application with:
+ 
+ ```bash
+-./neuralT
++./neurolm
+ ```
+ 
+ Press 'o' to load Neuro example and F5 for more info. 
+diff --git a/main.cpp b/main.cpp
+index e5d2b99..ab2bb5c 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -1,6 +1,7 @@
+ 
+-// main.cpp  - NeuralT - Neural Editor
+-// Author: justdieblondie
++// main.cpp  - NeuroLM - Neural Editor
++// Original author: justdieblondie
++// Windows port: Bishwas Pandey
+ #include <cfloat>
+ #include <cstdarg>
+ #include <cstddef>
+@@ -44,7 +45,12 @@
+ #include <stdexcept>
+ #include <system_error>
+ #include <cerrno>
++#ifdef _WIN32
++#include <io.h>
++extern "C" __declspec(dllimport) int __stdcall MoveFileExA(const char*, const char*, unsigned long);
++#else
+ #include <unistd.h>
++#endif
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <limits>
+@@ -68,7 +74,7 @@ static bool gShowTrainingWindow=false;
+ static bool gEditingLabel = false; // block shortcuts while editing labels
+ // Visibility toggles for windows/panels (start hidden)
+ static bool gShowEditorWindow = true;      // F1
+-static bool gShowNeuralTPanel = false;      // F2 (mirrors cfg.showUI)
++static bool gShowNeuroLMPanel = false;      // F2 (mirrors cfg.showUI)
+ static bool gShowLogWindow    = false;      // F3
+ static bool gShowParamsWindow = false;
+ static bool gShowOutputTextureWindow = false; // F6
+@@ -1982,6 +1988,27 @@ static Json ReadJson(const std::string& path)
+     return document;
+ }
+ 
++#ifdef _WIN32
++// Windows: flush a sibling file, then atomically replace the target.
++static void WriteJsonAtomic(const std::string& path, const Json& document)
++{
++    CheckJsonNumbers(document);
++    const std::string contents = document.dump(2) + "\n";
++    const std::string temporary = path + ".tmp";
++    FILE* output = std::fopen(temporary.c_str(), "wb");
++    if(!output) throw std::system_error(errno, std::generic_category(), "Cannot create temporary file for " + path);
++    bool ok = std::fwrite(contents.data(), 1, contents.size(), output) == contents.size();
++    ok = std::fflush(output) == 0 && ok;
++    ok = _commit(_fileno(output)) == 0 && ok;
++    ok = std::fclose(output) == 0 && ok;
++    // 1 = replace existing, 8 = write through
++    if(!ok || !MoveFileExA(temporary.c_str(), path.c_str(), 1 | 8))
++    {
++        std::remove(temporary.c_str());
++        throw std::runtime_error("Cannot save " + path);
++    }
++}
++#else
+ // POSIX/Linux: a unique sibling file is flushed and closed before atomic replacement.
+ static void WriteJsonAtomic(const std::string& path, const Json& document)
+ {
+@@ -2011,6 +2038,7 @@ static void WriteJsonAtomic(const std::string& path, const Json& document)
+         throw std::system_error(failure, std::generic_category(), "Cannot save " + path);
+     }
+ }
++#endif
+ 
+ static void ReportFileError(const std::string& action, const std::exception& error)
+ {
+@@ -5896,16 +5924,16 @@ void Engine::render()
+             graph.drawCanvas(gShowEditorWindow, neW - 20.0f, neH - 20.0f);
+         }
+ 
+-        // Top-right: NeuralT control panel
++        // Top-right: NeuroLM control panel
+         ImGuiCond layCond = gForceRelayoutWindows ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+         ImGui::SetNextWindowPos(ImVec2(disp.x - 360.0f, 10.0f), layCond);
+         ImGui::SetNextWindowSize(ImVec2(350.0f, 390.0f), layCond);
+-        if(cfg.showUI && gShowNeuralTPanel)
++        if(cfg.showUI && gShowNeuroLMPanel)
+         {
+-            ImGui::Begin("Turbine/Wind Control", &gShowNeuralTPanel, ImGuiWindowFlags_NoCollapse);
++            ImGui::Begin("Turbine/Wind Control", &gShowNeuroLMPanel, ImGuiWindowFlags_NoCollapse);
+             ImGui::BeginDisabled(gAutoPruneActive);
+             char title[128];
+-            std::snprintf(title, sizeof(title), "NeuralT %s | dt: %.3f ms", kAppVersion, timer.dt*1000.0);
++            std::snprintf(title, sizeof(title), "NeuroLM %s | dt: %.3f ms", kAppVersion, timer.dt*1000.0);
+             ImGui::TextUnformatted(title);
+             ImGui::Text("Total Neurons: %zu", graph.nodes.size());
+             ImGui::Checkbox("VSync (V)", &cfg.vsync);
+@@ -7077,12 +7105,12 @@ void Engine::render()
+             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_HorizontalScrollbar);
+         ImGui::PushTextWrapPos(0.0f);
+         char help_title[128];
+-        std::snprintf(help_title, sizeof(help_title), "NeuralT - Help & Shortcuts (%s)", kAppVersion);
++        std::snprintf(help_title, sizeof(help_title), "NeuroLM - Help & Shortcuts (%s)", kAppVersion);
+         ImGui::TextColored(ImVec4(1,0.95f,0.6f,1), help_title);
+         ImGui::Separator();
+         ImGui::BulletText("H                    - toggle this help");
+         ImGui::BulletText("F1                   - toggle Neural Editor");
+-        ImGui::BulletText("F2                   - NeuralT panel (visual settings)");
++        ImGui::BulletText("F2                   - NeuroLM panel (visual settings)");
+         ImGui::BulletText("F3                   - Log window");
+         ImGui::BulletText("F4                   - Training parameters");
+         ImGui::BulletText("F5                   - Help");
+@@ -7745,7 +7773,7 @@ void Engine::onKey(int key, int /*scancode*/, int action, int mods)
+ #ifdef USE_IMGUI
+     // Function-key visibility toggles (blocked while editing text)
+     if(key==GLFW_KEY_F1){ gShowEditorWindow = !gShowEditorWindow; return; }
+-    if(key==GLFW_KEY_F2){ gShowNeuralTPanel = !gShowNeuralTPanel; return; }
++    if(key==GLFW_KEY_F2){ gShowNeuroLMPanel = !gShowNeuroLMPanel; return; }
+     if(key==GLFW_KEY_F3){ gShowLogWindow    = !gShowLogWindow; return; }
+     if(key==GLFW_KEY_F4){ gShowParamsWindow = !gShowParamsWindow; if(gShowParamsWindow) gSizeF4FromF1=true; return; }
+     if(key==GLFW_KEY_F5){ gShowHelp = !gShowHelp; return; }
+@@ -7942,7 +7970,7 @@ void Engine::onKey(int key, int /*scancode*/, int action, int mods)
+         // Show all primary windows and re-layout to fit screen
+         cfg.showUI = true;
+         gShowEditorWindow = true;
+-        gShowNeuralTPanel = true;
++        gShowNeuroLMPanel = true;
+         gShowLogWindow = true;
+         gShowParamsWindow = true;
+         gForceRelayoutWindows = true;
+@@ -8044,7 +8072,7 @@ int main()
+     setlocale(LC_ALL, "C");
+     AppConfig cfg;
+     char main_title[128];
+-    std::snprintf(main_title, sizeof(main_title), "NeuralT %s ( tiktok: @justdieblondie )", kAppVersion);
++    std::snprintf(main_title, sizeof(main_title), "NeuroLM %s - Bishwas Pandey", kAppVersion);
+     cfg.title = main_title;
+     Engine e;
+     if(!e.init(cfg)) return 1;
+diff --git a/main.h b/main.h
+index ea4cb9f..a29255d 100644
+--- a/main.h
++++ b/main.h
+@@ -1,8 +1,9 @@
+ #pragma once
+ // -*- coding: utf-8 -*-
+-// Main header for NeuralT + Neural Editor
++// Main header for NeuroLM + Neural Editor
+ // Type declarations used in main.cpp + paths and font helper.
+-// Author: justdieblondie
++// Original author: justdieblondie
++// Windows port: Bishwas Pandey
+ 
+ #include <string>
+ #include <vector>
+@@ -286,7 +287,7 @@ struct InputState
+ 
+ struct AppConfig
+ {
+-    std::string title = "NeuralT";
++    std::string title = "NeuroLM";
+     int width = 1280, height = 800;
+     bool vsync = true;
+     bool rotate = false;
